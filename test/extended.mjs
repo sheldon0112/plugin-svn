@@ -167,3 +167,63 @@ test('L-02：真实 SVN 检出目录保留 @ 前空格', {
     await api('/commit', { wc: directory, paths: ['probe.txt'], message: 'remove probe' })
   }
 })
+
+test('回归：POSIX 冒号文件名合法、远端删除后本地历史 fallback @BASE、SlikSVN E720123 双语提示', async () => {
+  failure = undefined
+  const repo = pathToFileURL(temp + '/repo').href + '/trunk'
+  if (process.platform !== 'win32') {
+    const colonWc = temp + '/colon-wc'
+    const colonApi = ctx.testApi(colonWc)
+    await colonApi('/checkout', { url: repo, directory: colonWc })
+    await colonApi('/state')
+    writeFileSync(colonWc + '/a:b.txt', 'v1\n')
+    await colonApi('/add', { wc: colonWc, paths: ['a:b.txt'] })
+    await colonApi('/commit', { wc: colonWc, paths: ['a:b.txt'], message: 'add colon file' })
+    writeFileSync(colonWc + '/a:b.txt', 'v2\n')
+    const diff = await colonApi('/diff', { wc: colonWc, path: 'a:b.txt' })
+    assert.match(diff.diff, /\+v2/)
+    await assert.rejects(() => colonApi('/diff', { wc: colonWc, path: '../escape.txt' }), /相对路径/)
+    await assert.rejects(() => colonApi('/add', { wc: colonWc, paths: ['/abs.txt'] }), /相对路径/)
+  }
+
+  const wcA = temp + '/wc-a'
+  const wcB = temp + '/wc-b'
+  const apiA = ctx.testApi(wcA)
+  const apiB = ctx.testApi(wcB)
+  await apiA('/checkout', { url: repo, directory: wcA })
+  await apiB('/checkout', { url: repo, directory: wcB })
+  await apiA('/state')
+  await apiB('/state')
+  writeFileSync(wcA + '/deleted-remote.txt', 'r1\n')
+  await apiA('/add', { wc: wcA, paths: ['deleted-remote.txt'] })
+  await apiA('/commit', { wc: wcA, paths: ['deleted-remote.txt'], message: 'create deleted-remote' })
+  await apiB('/update', { wc: wcB })
+  await apiA('/delete', { wc: wcA, paths: ['deleted-remote.txt'] })
+  await apiA('/commit', { wc: wcA, paths: ['deleted-remote.txt'], message: 'delete from head' })
+  const log = await apiB('/log', { wc: wcB, path: 'deleted-remote.txt' })
+  assert.ok(log.entries.some((entry) => entry.message === 'create deleted-remote'))
+  const emptyPage = await apiB('/log', { wc: wcB, path: 'deleted-remote.txt', beforeRev: 1 })
+  assert.deepEqual(emptyPage, { entries: [], hasMore: false })
+
+  failure = (options) => {
+    if (options.args[0] === 'checkout') {
+      return { code: 1, stdout: '', stderr: "svn: E720123: Can't create directory 'C:\\\\temp\\\\????': The filename, directory name, or volume label syntax is incorrect." }
+    }
+    return { code: 0, stdout: '', stderr: '' }
+  }
+  await assert.rejects(
+    () => apiA('/checkout', { url: repo, directory: 'C:/tmp/中文测试' }),
+    (error) => /E720123/.test(error.message) && /SlikSVN/.test(error.message) && /纯英文目录/.test(error.message)
+  )
+  const prevLocale = ctx.host.locale
+  ctx.host.locale = 'en'
+  try {
+    await assert.rejects(
+      () => apiA('/checkout', { url: repo, directory: 'C:/tmp/中文测试' }),
+      (error) => /E720123/.test(error.message) && /SlikSVN/.test(error.message) && /ASCII-only directory/.test(error.message)
+    )
+  } finally {
+    ctx.host.locale = prevLocale
+    failure = undefined
+  }
+})

@@ -6,28 +6,33 @@ Manage local Subversion working copies inside CC GUI: inspect changes, browse hi
 
 - **Personal repository**: [sheldon0112/plugin-svn](https://github.com/sheldon0112/plugin-svn)
 - **Author**: AnnoDomini
-- **Current version**: `0.1.9`
+- **Current version**: `0.2.2`
 - **Plugin ID**: `ccgui-svn`
 - **Minimum host version**: CC GUI `1.2.4`, plugin SDK `^0.3`
 - **License**: [MIT](LICENSE)
 
-The current compatibility target is Windows 11 only; exact environments still require real Windows certification. Other platforms are future extensions outside this scope. See [0.1.9 delivery notes](docs/release-0.1.9.md).
+macOS is natively verified; Windows is a compatibility target (currently verified only on a Windows Server 2025 Runner, with Windows 11 desktop acceptance still pending). On Windows, if checking out a non-ASCII/Chinese directory with SlikSVN fails with `E720123` (showing `????` in the path), switch to a Unicode-capable `svn.exe` (such as TortoiseSVN 1.14.2 CLI, verified for non-ASCII path checkout) or use an ASCII-only directory.
 
 ## Features
 
 | Feature | Description |
 | --- | --- |
 | Workspace selection | Select local SVN working copies registered in CC GUI |
+| Repository checkout | Check out an SVN repository URL to a local absolute directory and register the workspace |
 | Local changes | Filter by status or path, inspect content and property changes, and select target paths |
 | Server comparison | Use `svn status -u` to show incoming changes alongside file status |
 | Diff preview | Inspect working-copy, revision-wide, or individual-file diffs, with wrapping and copying |
-| History search | Filter by author, keyword, path, or date; load 20 revision summaries at a time and fetch changed paths on demand |
+| History search | Filter by author, keyword, path, or date; load 20 revision summaries at a time and fetch changed paths on demand; falls back to `@BASE` history when a local file is deleted at remote `HEAD` |
 | Line-by-line blame | View repository revisions and authors per line, then open revision diffs |
 | Working-copy operations | Update, clean up, add, revert, delete, and commit selected changes |
 | Conflict workbench | Identify text, property, and tree conflicts; inspect local and incoming text changes and confirm resolutions |
 | Ignore rules | Append rules for unversioned paths to their parent directory’s `svn:ignore` |
 | File locks | Inspect repository locks, lock files, and release valid locks held by the current working copy |
-| Branches and tags | Switch the working copy to a repository-relative path |
+| Branches and tags | Switch the working copy to a repository-relative path, or create branches and tags |
+| Property editing | Inspect, set, or delete SVN properties on working-copy paths |
+| Merge dry-run | Run merge dry-runs and actual merges, inspecting changes and conflicts |
+| Connection diagnostics | Check local SVN credentials, proxy configuration, and working-copy connectivity |
+| Operation history | Review SVN write operations executed in the current session and their results |
 | Language and theme | Simplified Chinese and English; follow CC GUI’s language and light, dark, or system theme settings |
 
 ## Installation

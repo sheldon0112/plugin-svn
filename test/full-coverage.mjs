@@ -159,7 +159,8 @@ for (const simulation of [false, true]) {
     } finally { fault = null }
   })
   await c('路径校验', '相对路径越界、盘符、UNC、大小写与长路径字符串', '检查 localPath 和 relativePath；无选择写操作', '越界拒绝、边界匹配、Windows 等价键一致', async () => {
-    for (const path of ['../a', 'C:foo']) assert.throws(() => ctx.qa.localPath(wc, path))
+    for (const path of simulation ? ['../a', 'C:foo'] : ['../a', 'C:\\foo', '/abs']) assert.throws(() => ctx.qa.localPath(wc, path))
+    if (!simulation) assert.equal(ctx.qa.localPath(wc, 'a:b.txt'), wc + '/a:b.txt')
     assert.equal(ctx.qa.relativePath(wc, wc + '/a.txt'), 'a.txt'); assert.equal(ctx.qa.relativePath(wc, wc + '-other/a'), null)
     assert.equal(ctx.qa.relativePath('\\\\server\\share\\wc', '//SERVER/share/wc/a'), 'a')
     assert.ok(ctx.qa.localPath('C:/wc', 'a/'.repeat(150) + 'f').length > 260)
@@ -175,9 +176,10 @@ for (const simulation of [false, true]) {
     const p = base + '/中文.txt'; writeFileSync(p, '中文\r\n@'); assert.equal(readFileSync(p, 'utf8'), '中文\r\n@')
     if (!simulation) { chmodSync(p, 0o444); try { assert.throws(() => writeFileSync(p, 'overwrite')) } finally { chmodSync(p, 0o644) } }
   })
-  await c('安装/升级/卸载', '目录安装、同 ID 覆盖升级、清理', '复制 manifest/main；保留旧 ID 覆盖到 0.2.0；删除隔离安装目录', 'ID 不变、版本更新、清理完成；仅宿主模型', async () => {
+  await c('安装/升级/卸载', '目录安装、同 ID 覆盖升级、清理', '复制 manifest/main；保留旧 ID 覆盖到当前版本；删除隔离安装目录', 'ID 不变、版本更新、清理完成；仅宿主模型', async () => {
     const dir = base + '/installed'; mkdirSync(dir); cpSync(new URL('../manifest.json', import.meta.url), dir + '/manifest.json'); cpSync(new URL('../main.js', import.meta.url), dir + '/main.js')
-    const m = JSON.parse(readFileSync(dir + '/manifest.json')); const id = m.id; m.version = '0.1.9'; writeFileSync(dir + '/manifest.json', JSON.stringify(m)); cpSync(new URL('../manifest.json', import.meta.url), dir + '/manifest.json'); const upgraded = JSON.parse(readFileSync(dir + '/manifest.json')); assert.equal(upgraded.id, id); assert.equal(upgraded.version, '0.2.0'); rmSync(dir, { recursive: true }); assert.equal(existsSync(dir), false)
+    const expectedVersion = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8')).version
+    const m = JSON.parse(readFileSync(dir + '/manifest.json')); const id = m.id; m.version = '0.1.9'; writeFileSync(dir + '/manifest.json', JSON.stringify(m)); cpSync(new URL('../manifest.json', import.meta.url), dir + '/manifest.json'); const upgraded = JSON.parse(readFileSync(dir + '/manifest.json')); assert.equal(upgraded.id, id); assert.equal(upgraded.version, expectedVersion); rmSync(dir, { recursive: true }); assert.equal(existsSync(dir), false)
   })
   writeFileSync(new URL(simulation ? 'windows-command-trace.json' : 'macos-command-trace.json', out), JSON.stringify(calls, null, 2))
 }

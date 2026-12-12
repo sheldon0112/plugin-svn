@@ -255,6 +255,7 @@ export default function activate(ctx) {
   Object.assign(english, {
   "SVN 合并不支持工作副本路径包含 @，请使用不含 @ 的工作副本": "SVN merge does not support @ in the working-copy path. Use another working copy without @.",
   "命令超时，操作可能已部分完成；请刷新状态。提交请先核对历史，勿直接重试。": "Command timed out and may have partly completed. Refresh status; verify commit history before retrying.",
+  "检测到 SVN 客户端可能不支持当前非 ASCII/中文路径（常见于 Windows SlikSVN）。请改用支持 Unicode 的 svn.exe（如 TortoiseSVN 命令行），或使用纯英文目录。": "Detected that the SVN client may not support this non-ASCII/Chinese path (common with Windows SlikSVN). Please switch to a Unicode-capable svn.exe (such as TortoiseSVN CLI) or use an ASCII-only directory.",
   "认证失败：请在终端对同一工作副本完成 SVN 登录，再重试。": "Authentication failed. Authenticate with SVN in a terminal for this working copy, then retry.",
   "证书验证失败：请核实服务器证书及本机 SVN 信任配置；不要关闭证书校验。": "Certificate validation failed. Verify the certificate and local SVN trust settings; keep validation enabled.",
   "连接失败：请检查网络及本机 SVN servers 文件中的代理配置。": "Connection failed. Check the network and proxy settings in the local SVN servers file.",
@@ -576,8 +577,8 @@ export default function activate(ctx) {
   function localPath(root, rel = '') {
     const windows = isWindowsPath(root)
     const value = windows ? rel.replace(/\\/g, '/') : rel
-    if (isAbsolute(value) || /^[a-z]:/i.test(value) || value.split('/').includes('..') || /\0/.test(value) ||
-        (windows && value.split('/').some((part) => part !== '.' && (/[<>:"|?*\x00-\x1f]/.test(part) || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))))) {
+    if (isAbsolute(value) || value.split('/').includes('..') || /\0/.test(value) ||
+        (windows && (/^[a-z]:/i.test(value) || value.split('/').some((part) => part !== '.' && (/[<>:"|?*\x00-\x1f]/.test(part) || /[ .]$/.test(part) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part)))))) {
       throw new Error(t('请输入工作副本内的相对路径'))
     }
     return value && value !== '.' ? normalizedPath(root) + '/' + value : root
@@ -712,7 +713,15 @@ export default function activate(ctx) {
         writes.add(pathKey(options.directory))
         try {
           const directoryTarget = isWindowsPath(options.directory) ? normalizedPath(options.directory) + '/' : options.directory
-          await svn('checkout', ['-r', revision, '--ignore-externals'], [target(url.href, revision), directoryTarget])
+          try {
+            await svn('checkout', ['-r', revision, '--ignore-externals'], [target(url.href, revision), directoryTarget])
+          } catch (error) {
+            const message = String(error?.message || error)
+            if (isWindowsPath(options.directory) && /[^\x00-\x7f]/.test(options.directory) && /E720123/.test(message) && /\?{2,}/.test(message)) {
+              throw new Error(message + '\n' + t("检测到 SVN 客户端可能不支持当前非 ASCII/中文路径（常见于 Windows SlikSVN）。请改用支持 Unicode 的 svn.exe（如 TortoiseSVN 命令行），或使用纯英文目录。"))
+            }
+            throw error
+          }
           try { await ctx.workspaces.add(options.directory) } catch (error) {
             throw new Error(t("检出成功，但登记工作区失败；请手工添加此目录。") + diagnose(error))
           }
@@ -821,10 +830,24 @@ export default function activate(ctx) {
           if (head.querySelector('entry')?.getAttribute('revision') === '0') return { entries: [], hasMore: false }
         }
         const limit = 20
-        const before = options.beforeRev ? options.beforeRev - 1 : 'HEAD'
+        if (options.beforeRev !== undefined && options.beforeRev !== null && Number(options.beforeRev) <= 1) {
+          return { entries: [], hasMore: false }
+        }
+        const before = options.beforeRev ? String(Number(options.beforeRev) - 1) : 'HEAD'
         const historyLocation = repoTarget || !rel ? (repoTarget ? location : info.url)
           : info.url.replace(/\/$/, '') + '/' + rel.split('/').map(encodeURIComponent).join('/')
-        const doc = parseXml(await svn('log', ['--xml', '-l', String(limit), '-r', before + ':1'], [target(historyLocation, 'HEAD')]))
+        let xml
+        try {
+          xml = await svn('log', ['--xml', '-l', String(limit), '-r', before + ':1'], [target(historyLocation, 'HEAD')])
+        } catch (error) {
+          if (!repoTarget && rel && /E160013/.test(String(error?.message || error))) {
+            const baseBefore = options.beforeRev ? String(Number(options.beforeRev) - 1) : 'BASE'
+            xml = await svn('log', ['--xml', '-l', String(limit), '-r', baseBefore + ':1'], [target(location, 'BASE')])
+          } else {
+            throw error
+          }
+        }
+        const doc = parseXml(xml)
         const page = Array.from(doc.querySelectorAll('logentry'), (entry) => ({
           revision: Number(entry.getAttribute('revision')),
           author: field(entry, 'author'),
