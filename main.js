@@ -5,6 +5,7 @@ export default function activate(ctx) {
   const h = React.createElement
 
   const english = {
+    "无法完整读取 SVN 状态，请刷新后重试。": "Could not read the full SVN status. Refresh and try again.",
     "无法解析 SVN 的 XML 输出": "Could not parse SVN XML output",
     "请输入工作副本内的相对路径": "Enter a path relative to the working copy",
     "SVN 执行失败": "SVN command failed",
@@ -52,6 +53,8 @@ export default function activate(ctx) {
     "请勾选要提交的变更": "Select changes to commit",
     "提交信息不能为空": "Enter a commit message",
     "正在提交…": "Committing…",
+    "没有可提交的变更，未创建新修订。": "No changes to commit. No revision was created.",
+    "无法确认提交修订号，请先核对历史，勿直接重试。": "Could not confirm the committed revision. Check history before retrying.",
     "已提交 r": "Committed r",
     " 个文件）": " files)",
     "更新工作副本": "Update working copy",
@@ -600,6 +603,8 @@ export default function activate(ctx) {
     return redact(message + (hint ? '\n' + hint : ''))
   }
 
+  class OutputLimitError extends Error {}
+
   async function svn(command, args, targets) {
     const started = Date.now()
     const writing = ['update', 'commit', 'revert', 'delete', 'add', 'resolve', 'cleanup', 'propset', 'propdel', 'lock', 'unlock', 'switch', 'checkout', 'merge', 'copy'].includes(command)
@@ -611,13 +616,14 @@ export default function activate(ctx) {
       })
       record.code = result.code
       if ([result.stdout, result.stderr].some((text) => new TextEncoder().encode(text).length >= 65530)) {
-        throw new Error(t("SVN 输出达到宿主 64 KiB 上限，内容可能不完整；请缩小查询范围。写操作请刷新并核对实际结果。"))
+        throw new OutputLimitError(t("SVN 输出达到宿主 64 KiB 上限，内容可能不完整；请缩小查询范围。写操作请刷新并核对实际结果。"))
       }
       if (result.code !== 0) throw new Error(result.stderr.trim() || t('SVN 执行失败'))
       record.detail = result.stderr ? redact(result.stderr) : t("成功")
       return result.stdout
     } catch (error) {
       record.detail = diagnose(error)
+      if (error instanceof OutputLimitError) throw error
       throw new Error(record.detail)
     } finally {
       record.elapsed = Date.now() - started
@@ -645,6 +651,17 @@ export default function activate(ctx) {
     }
   }
 
+  // 普通 blame 会截短作者名。详细模式的日期列之后只移除一个分隔空格。
+  function parseBlame(output) {
+    const rows = output.replace(/\r?\n$/, '').split(/\r?\n/).filter(Boolean)
+    const lines = rows.slice(0, 5000).map((row, index) => {
+      const match = /^\s*(\d+|-)\s+(.+?)\s+\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4} \([^)]+\) (.*)$/.exec(row)
+      if (!match) throw new Error(t('无法解析 SVN 溯源输出'))
+      return { line: index + 1, revision: Number(match[1]) || 0, author: match[2], text: match[3] }
+    })
+    return { lines, total: rows.length, remote: true, truncated: rows.length > lines.length }
+  }
+
   function hasConflict(entry) {
     return entry.item === 'conflicted' || entry.props === 'conflicted' || entry.treeConflicted
   }
@@ -666,6 +683,61 @@ export default function activate(ctx) {
     const item = status.item && !['none', 'normal'].includes(status.item) ? t(metaOf(status.item).label) : ''
     const props = status.props === 'modified' ? t('属性修改') : ''
     return [item, props].filter(Boolean).join('、')
+  }
+
+  function parseStatus(root, doc) {
+    return Array.from(doc.querySelectorAll('entry')).flatMap((entry) => {
+      const wc = entry.querySelector('wc-status')
+      const commit = wc?.querySelector('commit')
+      const repos = entry.querySelector('repos-status')
+      const raw = entry.getAttribute('path')
+      const relative = raw && relativePath(root, raw)
+      if (!wc || relative == null) return []
+      return [{
+        path: relative,
+        item: wc.getAttribute('item'),
+        props: wc.getAttribute('props'),
+        switched: wc.getAttribute('switched') === 'true',
+        copied: wc.getAttribute('copied') === 'true',
+        commit: commit && { revision: Number(commit.getAttribute('revision')), author: field(commit, 'author') },
+        treeConflicted: wc.getAttribute('tree-conflicted') === 'true',
+        lockOwner: field(repos, 'lock > owner') || field(wc, 'lock > owner'),
+        reposStatus: repos && { item: repos.getAttribute('item'), props: repos.getAttribute('props') },
+      }]
+    })
+  }
+
+  async function statusEntries(root, args) {
+    const read = async (paths, extra = []) => parseStatus(root, parseXml(await svn('status', ['--xml', ...args, ...extra], paths)))
+    try {
+      return await read([target(root)])
+    } catch (error) {
+      if (!(error instanceof OutputLimitError)) throw error
+    }
+
+    // 紧凑输出只用于定位路径。已纳入的条目分批读取 XML，保留锁、冲突和属性信息。
+    const listing = await svn('status', args, [target(root)])
+    const entries = []
+    const paths = []
+    for (const row of listing.split(/\r?\n/)) {
+      if (!row || /^(Status against revision:|Summary of conflicts:| +(?:>|Text conflicts:|Property conflicts:|Tree conflicts:))/.test(row)) continue
+      const start = row.search(/(?:[A-Za-z]:[\\/]|\\\\|\/)/)
+      const path = start >= 8 ? relativePath(root, row.slice(start)) : null
+      if (path == null) throw new Error(t('无法完整读取 SVN 状态，请刷新后重试。'))
+      if (row[0] === '?' || row[0] === 'I') {
+        entries.push({ path, item: row[0] === '?' ? 'unversioned' : 'ignored', props: 'none' })
+      } else {
+        paths.push(path)
+      }
+    }
+    for (let i = 0; i < paths.length; i += 64) {
+      const batch = paths.slice(i, i + 64)
+      const result = await read(batch.map(path => target(localPath(root, path))), ['--depth', 'empty'])
+      const received = new Set(result.map(entry => entry.path))
+      if (batch.some(path => !received.has(path))) throw new Error(t('无法完整读取 SVN 状态，请刷新后重试。'))
+      entries.push(...result)
+    }
+    return entries
   }
 
   function makeApi(workspacePath) {
@@ -791,29 +863,10 @@ export default function activate(ctx) {
       }
 
       if (route === '/status') {
-        const args = ['--xml', '--ignore-externals']
+        const args = ['--ignore-externals']
         if (options.ignored) args.push('--no-ignore')
         if (options.remote) args.push('--show-updates')
-        const doc = parseXml(await svn('status', args, [target(root)]))
-        const entries = Array.from(doc.querySelectorAll('entry')).flatMap((entry) => {
-          const wc = entry.querySelector('wc-status')
-          const commit = wc?.querySelector('commit')
-          const repos = entry.querySelector('repos-status')
-          const raw = entry.getAttribute('path')
-          const relative = raw && relativePath(root, raw)
-          if (!wc || relative == null) return []
-          return [{
-            path: relative,
-            item: wc.getAttribute('item'),
-            props: wc.getAttribute('props'),
-            switched: wc.getAttribute('switched') === 'true',
-            copied: wc.getAttribute('copied') === 'true',
-            commit: commit && { revision: Number(commit.getAttribute('revision')), author: field(commit, 'author') },
-            treeConflicted: wc.getAttribute('tree-conflicted') === 'true',
-            lockOwner: field(repos, 'lock > owner') || field(wc, 'lock > owner'),
-            reposStatus: repos && { item: repos.getAttribute('item'), props: repos.getAttribute('props') },
-          }]
-        })
+        const entries = await statusEntries(root, args)
         const summary = { total: 0, props: 0 }
         for (const entry of entries) {
           if (entry.props === 'modified') summary.props++
@@ -834,15 +887,20 @@ export default function activate(ctx) {
           return { entries: [], hasMore: false }
         }
         const before = options.beforeRev ? String(Number(options.beforeRev) - 1) : 'HEAD'
-        const historyLocation = repoTarget || !rel ? (repoTarget ? location : info.url)
-          : info.url.replace(/\/$/, '') + '/' + rel.split('/').map(encodeURIComponent).join('/')
+        // 用工作副本的版本锚定文件身份，避免 HEAD 的同名新文件替代原历史。
+        const localFile = !repoTarget && !!rel
+        const historyTarget = localFile ? target(location, 'BASE') : target(repoTarget ? location : info.url, 'HEAD')
+        const readLog = (path, start) => svn('log', ['--xml', '-l', String(limit), '-r', start + ':1'], [path])
         let xml
         try {
-          xml = await svn('log', ['--xml', '-l', String(limit), '-r', before + ':1'], [target(historyLocation, 'HEAD')])
+          xml = await readLog(historyTarget, before)
         } catch (error) {
-          if (!repoTarget && rel && /E160013/.test(String(error?.message || error))) {
-            const baseBefore = options.beforeRev ? String(Number(options.beforeRev) - 1) : 'BASE'
-            xml = await svn('log', ['--xml', '-l', String(limit), '-r', baseBefore + ':1'], [target(location, 'BASE')])
+          if (localFile && before === 'HEAD' && /E160013|E195012/.test(error.message)) {
+            xml = await readLog(historyTarget, 'BASE')
+          } else if (localFile && /E155010/.test(error.message)) {
+            // 仅远端存在的路径没有工作副本 BASE。
+            const url = info.url.replace(/\/$/, '') + '/' + rel.split('/').map(encodeURIComponent).join('/')
+            xml = await readLog(target(url, 'HEAD'), before)
           } else {
             throw error
           }
@@ -916,14 +974,8 @@ export default function activate(ctx) {
 
       if (route === '/blame') {
         const end = validRevision ? String(revision) : (repoTarget ? 'HEAD' : 'BASE')
-        const output = await svn('blame', ['-r', '1:' + end], [target(location, end)])
-        const rows = output.replace(/\r?\n$/, '').split(/\r?\n/).filter(Boolean)
-        const lines = rows.slice(0, 5000).map((row, index) => {
-          const match = /^\s*(\d+|-)\s+(\S+) (.*)$/.exec(row)
-          if (!match) throw new Error(t('无法解析 SVN 溯源输出'))
-          return { line: index + 1, revision: Number(match[1]) || 0, author: match[2], text: match[3] }
-        })
-        return { lines, total: rows.length, remote: true, truncated: rows.length > lines.length }
+        const output = await svn('blame', ['--verbose', '-r', '1:' + end], [target(location, end)])
+        return parseBlame(output)
       }
 
       if (writes.has(pathKey(root))) throw new Error(t('当前工作副本正在执行 SVN 操作'))
@@ -1020,7 +1072,7 @@ export default function activate(ctx) {
         const output = await svn(...command)
         return {
           output,
-          revision: Number(/(?:Committed|Updated to|At) revision (\d+)/i.exec(output)?.[1]) || null,
+          revision: Number((route === '/commit' ? /^Committed revision (\d+)\./m : /(?:Updated to|At) revision (\d+)/i).exec(output)?.[1]) || null,
           conflicts: countConflicts(output),
         }
       } finally {
@@ -1501,7 +1553,11 @@ export default function activate(ctx) {
       }
       const result = await perform(t('正在提交…'), () => api('/commit', { wc: currentPath, paths: commitPaths, message: message }))
       if (!result) return
-      notify(t('已提交 r') + result.revision + '（' + commitPaths.length + t(' 个文件）'), 'ok')
+      if (result.revision) {
+        notify(t('已提交 r') + result.revision + '（' + commitPaths.length + t(' 个文件）'), 'ok')
+      } else {
+        notify(result.output.trim() ? t('无法确认提交修订号，请先核对历史，勿直接重试。') : t('没有可提交的变更，未创建新修订。'), 'warn')
+      }
       setCommitSelection(null)
       setCommitMessage('')
       setSelected(Object.create(null))

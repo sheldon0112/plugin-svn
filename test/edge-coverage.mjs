@@ -7,7 +7,7 @@ import { JSDOM } from 'jsdom'
 const dom = new JSDOM('<div/>'); globalThis.DOMParser = dom.window.DOMParser; globalThis.document = dom.window.document
 const dir = mkdtempSync(join(tmpdir(), 'ccgui-edge-'))
 const source = readFileSync(new URL('../main.js', import.meta.url), 'utf8')
-writeFileSync(dir + '/entry.mjs', source.replace("  const label = () => t('SVN 管理面板')", "  ctx.qa = { makeApi, copyText, countConflicts };\n  const label = () => t('SVN 管理面板')"))
+writeFileSync(dir + '/entry.mjs', source.replace("  const label = () => t('SVN 管理面板')", "  ctx.qa = { makeApi, copyText, countConflicts, parseBlame };\n  const label = () => t('SVN 管理面板')"))
 const { default: activate } = await import(pathToFileURL(dir + '/entry.mjs'))
 const records = []
 try {
@@ -26,7 +26,21 @@ for (const windows of [false, true]) {
   records.push(r)
  }
  await c('无效 XML 不当作成功数据', '注入畸形 status XML', '抛出解析错误', async () => { reply = () => ({ code: 0, stdout: '<broken>', stderr: '' }); await assert.rejects(api('/status', { wc })) })
- await c('溯源 5000 行上限', '注入 5001 行合法 blame', '保留 5000 行并标截断', async () => { reply = () => ({ code: 0, stdout: '1 u x\r\n'.repeat(5001), stderr: '' }); const r = await api('/blame', { wc, path: 'a' }); assert.equal(r.lines.length, 5000); assert.equal(r.truncated, true) })
+ await c('超限状态的路径与完整性', '模拟长输出和分批结果缺项', '保留特殊路径，缺项时拒绝返回部分数据', async () => {
+  const sep = windows ? '\\' : '/'
+  let missing = false
+  reply = ({ args }) => {
+   const stdout = !args.includes('--xml') ? '?       ' + wc + sep + '新 @ 文件\r\nM       ' + wc + sep + 'a\r\n'
+    : !args.includes('--depth') ? 'x'.repeat(65536)
+    : missing ? '<status/>' : '<status><entry path="' + wc + sep + 'a"><wc-status item="modified" props="none"/></entry></status>'
+   return { code: 0, stdout, stderr: '' }
+  }
+  const { entries } = await api('/status', { wc })
+  assert.deepEqual(entries.map(e => e.path), ['新 @ 文件', 'a'])
+  missing = true
+  await assert.rejects(api('/status', { wc }), /无法完整读取/)
+ })
+ await c('溯源 5000 行上限', '注入 5001 行合法 blame', '保留 5000 行并标截断', async () => { const r = ctx.qa.parseBlame('     1          u 2026-01-01 00:00:00 +0000 (Thu, 01 Jan 2026) x\r\n'.repeat(5001)); assert.equal(r.lines.length, 5000); assert.equal(r.truncated, true) })
  await c('非法溯源格式拒绝', '注入无法识别的 blame 文本', '显示无法解析错误', async () => { reply = () => ({ code: 0, stdout: 'not blame', stderr: '' }); await assert.rejects(api('/blame', { wc, path: 'a' }), /无法解析/) })
  await c('二进制属性编码标识', '注入 base64 属性 XML', '保留编码标记而不冒充文本', async () => { reply = () => ({ code: 0, stdout: '<properties><property name="binary" encoding="base64">AAE=</property></properties>', stderr: '' }); assert.equal((await api('/properties', { wc }))[0].encoding, 'base64') })
  await c('属性和树冲突汇总', '注入正常文件属性冲突和树冲突 status XML', '两者均计为冲突及本地修改', async () => {

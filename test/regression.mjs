@@ -46,7 +46,7 @@ test('面板选择、预览、提交、冲突处理与切换', async () => {
         await run(bin, args, { env: { ...process.env, ...env } })
         return { code: 1, stdout: '', stderr: '模拟部分完成后失败' }
       }
-      if (args[0] === 'commit') {
+      if (args[0] === 'commit' && !simulatedCommit) {
         simulatedCommit = args
         return { code: 0, stdout: 'Committed revision 99.', stderr: '' }
       }
@@ -183,6 +183,17 @@ test('面板选择、预览、提交、冲突处理与切换', async () => {
     assert.equal(readFileSync(wc + '/' + a, 'utf8'), 'keep local a\n')
 
     filter('')
+    await menu(b, '提交所选')
+    const stale = await waitFor(modal)
+    input(stale.querySelector('textarea'), 'stale')
+    svn('revert', wc + '/' + b)
+    const before = svn('info', '--show-item', 'revision', trunk)
+    await click('提交', stale)
+    await closed()
+    assert.equal(svn('info', '--show-item', 'revision', trunk), before)
+    assert.doesNotMatch(document.body.textContent, /已提交 rnull/)
+    assert.match(document.body.textContent, /没有可提交的变更/)
+    await waitFor(() => !row(b))
     writeFileSync(wc + '/' + a, 'mine\n')
     writeFileSync(wc + '/' + b, 'never commit this\n')
     await click('刷新')

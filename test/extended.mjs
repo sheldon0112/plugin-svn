@@ -227,3 +227,79 @@ test('回归：POSIX 冒号文件名合法、远端删除后本地历史 fallbac
     failure = undefined
   }
 })
+
+async function fixture(name) {
+  const wc = temp + '/' + name
+  const repo = pathToFileURL(wc + '-repo').href
+  execFileSync('svnadmin', ['create', wc + '-repo'])
+  const api = ctx.testApi(wc)
+  await api('/checkout', { url: repo, directory: wc })
+  await api('/state')
+  return { api, wc, repo }
+}
+
+test('大工作副本分批读取状态，保留未纳入、忽略和已修改路径', async () => {
+  const { api, wc } = await fixture('large')
+  writeFileSync(wc + '/tracked', 'old')
+  run('add', wc + '/tracked')
+  run('commit', '-qm', 'base', wc)
+  writeFileSync(wc + '/tracked', 'new')
+  writeFileSync(wc + '/skip.tmp', '')
+  run('propset', 'svn:ignore', 'skip.tmp', wc)
+  const names = Array.from({ length: 500 }, (_, i) => 'file @' + i)
+  for (const name of names) writeFileSync(wc + '/' + name, '')
+  assert.ok(Buffer.byteLength(run('status', '--xml', wc)) > 65536)
+  for (const remote of [false, true]) {
+    const { entries, summary } = await api('/status', { wc, ignored: true, remote })
+    assert.deepEqual(entries.filter(e => e.item === 'unversioned').map(e => e.path).sort(), names.slice().sort())
+    assert.equal(summary.modified, 1)
+    assert.equal(summary.ignored, 1)
+    assert.equal(summary.props, 1)
+  }
+})
+
+test('大批已纳入变更分批收集，保留修订与文件名', async () => {
+  const { api, wc } = await fixture('modified')
+  mkdirSync(wc + '/src')
+  const names = Array.from({ length: 250 }, (_, i) => 'src/f @' + i)
+  for (const name of names) writeFileSync(wc + '/' + name, 'before')
+  run('add', '-q', wc + '/src')
+  run('commit', '-qm', 'base', wc)
+  for (const name of names) writeFileSync(wc + '/' + name, 'after')
+  const start = calls.length
+  const { entries } = await api('/status', { wc })
+  assert.deepEqual(entries.map(e => e.path).sort(), names.slice().sort())
+  assert.ok(entries.every(e => e.item === 'modified' && e.commit.revision === 1))
+  assert.ok(calls.slice(start).filter(c => c.args[0] === 'status' && c.args.includes('--depth')).length > 1)
+})
+
+test('溯源保留完整作者、缩进、空行和尾随空格', async () => {
+  const { api, wc } = await fixture('authors')
+  const path = 'source.txt'
+  const lines = ['  hello world', '', '\treturn 1  ']
+  writeFileSync(wc + '/' + path, lines.join('\n') + '\n')
+  run('add', wc + '/' + path)
+  run('commit', '--username', 'Alice Smith', '-qm', 'author', wc)
+  const result = await api('/blame', { wc, path })
+  assert.deepEqual(result.lines, lines.map((text, i) => ({ line: i + 1, revision: 1, author: 'Alice Smith', text })))
+})
+
+test('本地文件历史包含后续修改，排除删除后同名重建的文件', async () => {
+  const { api, wc, repo } = await fixture('identity')
+  const path = 'original.txt'
+  const peer = wc + '-peer'
+  writeFileSync(wc + '/' + path, 'first')
+  run('add', wc + '/' + path)
+  run('commit', '-qm', 'original', wc)
+  run('checkout', '-q', repo, peer)
+  writeFileSync(peer + '/' + path, 'second')
+  run('commit', '-qm', 'edit', peer)
+  const history = async () => (await api('/log', { wc, path })).entries.map(e => e.message)
+  assert.deepEqual(await history(), ['edit', 'original'])
+  run('import', '-qm', 'remote only', peer + '/' + path, repo + '/remote.txt')
+  const remote = await api('/log', { wc, path: 'remote.txt' })
+  assert.equal(remote.entries[0].message, 'remote only')
+  run('delete', '-qm', 'delete', repo + '/' + path)
+  run('import', '-qm', 'replacement', peer + '/' + path, repo + '/' + path)
+  assert.deepEqual(await history(), ['original'])
+})

@@ -6,7 +6,7 @@ Manage local Subversion working copies inside CC GUI: inspect changes, browse hi
 
 - **Personal repository**: [sheldon0112/plugin-svn](https://github.com/sheldon0112/plugin-svn)
 - **Author**: AnnoDomini
-- **Current version**: `0.2.2`
+- **Current version**: `0.2.3`
 - **Plugin ID**: `ccgui-svn`
 - **Minimum host version**: CC GUI `1.2.4`, plugin SDK `^0.3`
 - **License**: [MIT](LICENSE)
@@ -22,7 +22,7 @@ macOS is natively verified; Windows is a compatibility target (currently verifie
 | Local changes | Filter by status or path, inspect content and property changes, and select target paths |
 | Server comparison | Use `svn status -u` to show incoming changes alongside file status |
 | Diff preview | Inspect working-copy, revision-wide, or individual-file diffs, with wrapping and copying |
-| History search | Filter by author, keyword, path, or date; load 20 revision summaries at a time and fetch changed paths on demand; falls back to `@BASE` history when a local file is deleted at remote `HEAD` |
+| History search | Filter by author, keyword, path, or date; load 20 revision summaries at a time and fetch changed paths on demand; falls back to `@BASE` history when the server deletes a local file or replaces it at the same path |
 | Line-by-line blame | View repository revisions and authors per line, then open revision diffs |
 | Working-copy operations | Update, clean up, add, revert, delete, and commit selected changes |
 | Conflict workbench | Identify text, property, and tree conflicts; inspect local and incoming text changes and confirm resolutions |
@@ -137,6 +137,7 @@ The plugin has no separate upload service. Repository access and existing SVN cr
 | No working copy is available | Open or register a local SVN working copy in CC GUI; run `svn info` in that directory to verify it |
 | Authentication or connection failure | Run `svn info` and `svn status -u` against the same working copy in a terminal; check authentication, network access, and repository permissions |
 | Working copy is locked | Ensure no other SVN operation is running, then use **Clean up locks** |
+| Status exceeds 64 KiB | The plugin retries with a compact list and reads status in batches. If the list still exceeds the limit, inspect changes with `svn status` and consider ignoring generated files. UI filters apply only after loading. |
 | Revision details fail to load | Revisions with many changed paths may exceed CC GUI’s command-output limit |
 | No text diff for a binary file | The diff viewer displays text; binary files show an explanatory message |
 | Diff display is truncated | Only part of the diff is rendered; try copying it. Available content remains subject to the host’s output limit |
@@ -167,7 +168,7 @@ npm ci --prefix test
 npm test --prefix test
 ```
 
-Tests use a mocked CC GUI host and temporary local SVN repositories. The UI regression cleans up its repositories and simulates commits; extended.mjs preserves its fixture directory and tests actual commits. Real CC GUI host integration still requires separate verification.
+Tests use a mocked CC GUI host and temporary local SVN repositories. Tests clean up their temporary repositories. UI tests simulate a successful commit and use SVN to verify a no-op after an external revert. The extended suite also tests real commits. Real CC GUI host integration still requires separate verification.
 
 After modifying the plugin, reinstall from the local directory and check workspace selection, language, theme, and the relevant SVN operations in CC GUI.
 
